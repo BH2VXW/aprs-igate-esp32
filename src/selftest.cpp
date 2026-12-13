@@ -500,6 +500,68 @@ static void testProfiles() {
 }
 
 // --------------------------------------------------------------------------
+// the order in which the stored networks are tried
+// --------------------------------------------------------------------------
+
+static void testConnectionOrder() {
+    Serial.println("\n[10] Network fallback order");
+
+    Profile items[PROFILE_MAX];
+    int order[PROFILE_MAX];
+    for (int i = 0; i < PROFILE_MAX; i++) profiles::setDefaults(items[i]);
+
+    snprintf(items[0].name, sizeof(items[0].name), "%s", "Home");
+    snprintf(items[0].wifi_ssid, sizeof(items[0].wifi_ssid), "%s", "home-wifi");
+    snprintf(items[0].wifi_pass, sizeof(items[0].wifi_pass), "%s", "home-pw");
+    snprintf(items[1].name, sizeof(items[1].name), "%s", "Car");
+    snprintf(items[1].wifi_ssid, sizeof(items[1].wifi_ssid), "%s", "car-wifi");
+    snprintf(items[2].name, sizeof(items[2].name), "%s", "Empty");
+    // items[2] keeps the default: no network name at all.
+    snprintf(items[3].name, sizeof(items[3].name), "%s", "Home again");
+    snprintf(items[3].wifi_ssid, sizeof(items[3].wifi_ssid), "%s", "home-wifi");
+    snprintf(items[3].wifi_pass, sizeof(items[3].wifi_pass), "%s", "home-pw");
+    snprintf(items[4].name, sizeof(items[4].name), "%s", "Same name, other key");
+    snprintf(items[4].wifi_ssid, sizeof(items[4].wifi_ssid), "%s", "home-wifi");
+    snprintf(items[4].wifi_pass, sizeof(items[4].wifi_pass), "%s", "other-pw");
+
+    // The active entry comes first, the others follow in stored order.
+    int n = profiles::connectionOrder(items, 5, 1, order, PROFILE_MAX);
+    check("every stored entry is a candidate", n == 4);
+    check("the active one is tried first", n > 0 && order[0] == 1);
+    check("the rest follow in stored order",
+          n == 4 && order[1] == 0 && order[2] == 2 && order[3] == 4);
+
+    // An entry without a network name is tried as well.
+    n = profiles::connectionOrder(items, 3, 0, order, PROFILE_MAX);
+    check("an entry without a network name is not skipped",
+          n == 3 && order[0] == 0 && order[1] == 1 && order[2] == 2);
+
+    // A network that is stored twice with the same key is only tried once.
+    n = profiles::connectionOrder(items, 5, 0, order, PROFILE_MAX);
+    check("the same network is not tried twice",
+          n == 4 && order[0] == 0 && order[1] == 1 && order[2] == 2 &&
+          order[3] == 4);
+
+    // Two nameless entries would be the very same attempt.
+    profiles::setDefaults(items[5]);
+    n = profiles::connectionOrder(items, 6, 0, order, PROFILE_MAX);
+    check("two nameless entries are tried once",
+          n == 4 && order[0] == 0 && order[1] == 1 && order[2] == 2 &&
+          order[3] == 4);
+
+    // Nothing stored, or an active index out of range.
+    check("no profiles means no candidates",
+          profiles::connectionOrder(items, 0, 0, order, PROFILE_MAX) == 0);
+    n = profiles::connectionOrder(items, 2, 9, order, PROFILE_MAX);
+    check("a bad active index still yields the stored entries",
+          n == 2 && order[0] == 0 && order[1] == 1);
+
+    // The list is never longer than the buffer it is written into.
+    n = profiles::connectionOrder(items, 5, 0, order, 2);
+    check("the candidate list respects the capacity", n == 2);
+}
+
+// --------------------------------------------------------------------------
 // the APRS-IS login line
 // --------------------------------------------------------------------------
 
@@ -616,6 +678,23 @@ static void testWebui() {
           json.find("\"effective_passcode\":") != std::string::npos);
     check("status json carries the symbol",
           json.find("\"symbol_code\":\"_\"") != std::string::npos);
+
+    // A factory fresh gateway has no profile at all: the page still has to
+    // render and offer the way to add the first one.
+    settings::Store empty;
+    memset(&empty, 0, sizeof(empty));
+    profiles::setDefaults(empty.device);
+    empty.count = 0;
+    empty.active = 0;
+    std::string emptyIndex = webui::renderIndex(empty, status);
+    check("index page without profiles rendered", emptyIndex.size() > 500);
+    check("empty index says that there is no profile",
+          emptyIndex.find("还没有保存任何配网信息") != std::string::npos);
+    check("empty index still offers a new profile",
+          emptyIndex.find("/p?id=-1") != std::string::npos);
+    std::string emptyJson = webui::renderStatusJson(empty, status);
+    check("status json without profiles has an empty list",
+          emptyJson.find("\"profiles\":[]") != std::string::npos);
 }
 
 void runSelfTest() {
@@ -630,6 +709,7 @@ void runSelfTest() {
     testPosition();
     testWebform();
     testProfiles();
+    testConnectionOrder();
     testLogin();
     testWebui();
     Serial.println("\n-----------------------------------------------------");

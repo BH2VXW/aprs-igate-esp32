@@ -299,7 +299,7 @@ bool verify(const Store &s, int count) {
         prefs.getString(key, text, sizeof(text));
         ok = text[0] == s.device.symbol_code;
     }
-    if (ok) {
+    if (ok && count > 0) {
         int index = s.active < count ? s.active : 0;
         profileKey(key, sizeof(key), index, "n");
         text[0] = '\0';
@@ -316,8 +316,9 @@ bool verify(const Store &s, int count) {
 void setDefaults(Store &s) {
     lock();
     memset(&s, 0, sizeof(s));
-    profiles::setDefaults(s.items[0]);
-    s.count = 1;
+    // A factory fresh gateway has NO "配网信息" at all: the first one is
+    // created when the user adds it.  Only the device record gets defaults.
+    s.count = 0;
     s.active = 0;
     profiles::setDefaults(s.device);
     unlock();
@@ -345,9 +346,11 @@ void load(Store &s) {
     uint8_t active = prefs.getUChar("act", 0);
     bool dirty = false;
 
-    if (count == 0) {
-        // No profile list yet: maybe the flash still holds the settings of
-        // the oldest firmware version.
+    if (version == 0 && count == 0) {
+        // Nothing written by this layout yet: maybe the flash still holds
+        // the settings of the oldest firmware version.  A store that was
+        // written by this layout always carries "ver", so a stored profile
+        // list with zero entries is never mistaken for "nothing stored".
         Profile legacyProfile;
         DeviceSettings legacyDevice;
         if (!prefs.isKey("s_call") &&
@@ -392,8 +395,9 @@ void load(Store &s) {
 bool save(const Store &s) {
     lock();
 
+    // Zero is a legal number of profiles: a fresh gateway stores none.
     int count = s.count > PROFILE_MAX ? PROFILE_MAX : s.count;
-    if (count < 1) count = 1;
+    if (count < 0) count = 0;
 
     if (!prefs.begin(kNs, false)) {
         unlock();
@@ -401,7 +405,7 @@ bool save(const Store &s) {
     }
     prefs.putUChar("ver", kLayoutVersion);
     prefs.putUChar("np", (uint8_t)count);
-    prefs.putUChar("act", (uint8_t)(s.active < count ? s.active : 0));
+    prefs.putUChar("act", (uint8_t)(count > 0 && s.active < count ? s.active : 0));
     for (int i = 0; i < count; i++) {
         writeProfile(prefs, i, s.items[i]);
     }
@@ -433,11 +437,14 @@ void dumpKeys() {
     // A NULL iterator was already released by the library.
 }
 
+/* The profile in use.
+ *
+ * A store may legitimately hold no profile at all (a factory fresh
+ * gateway).  In that case items[0] is handed out: it is zeroed, so reading
+ * from it is harmless, but the caller must check `count` before it writes
+ * to it or expects it to be stored. */
 Profile *active(Store &s) {
     lock();
-    if (s.count < 1) {
-        setDefaults(s);
-    }
     if (s.active < 0 || s.active >= s.count) {
         s.active = 0;
     }

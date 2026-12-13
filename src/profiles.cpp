@@ -123,4 +123,32 @@ int resolvePasscode(const DeviceSettings &s) {
     return (int)s.passcode;
 }
 
+int connectionOrder(const Profile *items, int count, int active, int *order,
+                    int cap) {
+    if (!items || !order || cap <= 0) return 0;
+    if (count < 0) count = 0;
+    if (count > PROFILE_MAX) count = PROFILE_MAX;
+
+    int n = 0;
+    // Pass 0 takes the active entry, pass 1 everything else.  An active
+    // index that is out of range simply contributes nothing.
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < count && n < cap; i++) {
+            if ((pass == 0) != (i == active)) continue;
+
+            // An entry that repeats a network already in the list would
+            // only cost another timeout.  Everything else is tried, even
+            // one without a network name.
+            bool duplicate = false;
+            for (int k = 0; k < n && !duplicate; k++) {
+                const Profile &seen = items[order[k]];
+                duplicate = strcmp(seen.wifi_ssid, items[i].wifi_ssid) == 0 &&
+                            strcmp(seen.wifi_pass, items[i].wifi_pass) == 0;
+            }
+            if (!duplicate) order[n++] = i;
+        }
+    }
+    return n;
+}
+
 }  // namespace profiles

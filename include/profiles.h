@@ -98,4 +98,18 @@ int ssidFromCallsign(const char *callsign);
  *   - anything else is used as typed. */
 int resolvePasscode(const DeviceSettings &s);
 
+/* The order in which the stored networks are tried when the gateway looks
+ * for a network: the active "配网信息" first, then every other one in the
+ * order they are stored.
+ *
+ * Every stored entry is a candidate, including one without a network name.
+ * Only an entry that repeats a network already in the list (same name and
+ * same password) is left out -- trying it again would only cost another
+ * timeout.
+ *
+ * `order` receives the indices of at most `cap` candidates; the return
+ * value is how many were written. */
+int connectionOrder(const Profile *items, int count, int active, int *order,
+                    int cap);
+
 }  // namespace profiles

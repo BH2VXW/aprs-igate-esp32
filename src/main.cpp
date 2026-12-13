@@ -99,6 +99,7 @@ static bool g_ap_mode = false;
 static uint32_t g_led_ms = 0;
 static uint32_t g_ap_started_ms = 0;
 static uint32_t g_ap_last_retry_ms = 0;
+static uint32_t g_wifi_retry_ms = 0;   // when the next re-join may start
 
 // TX state
 static bool g_tx_active = false;
@@ -152,6 +153,15 @@ void runSelfTest();
 template <typename Fn>
 static void updateProfile(Fn mutate) {
     settings::lock();
+    if (g_store.count < 1) {
+        // A factory fresh gateway has no profile: create the first one
+        // instead of writing into a slot that is not stored.
+        profiles::setDefaults(g_store.items[0]);
+        snprintf(g_store.items[0].name, sizeof(g_store.items[0].name), "%s",
+                 "配置 1");
+        g_store.count = 1;
+        g_store.active = 0;
+    }
     Profile *profile = settings::active(g_store);
     mutate(*profile);
     profiles::sanitize(*profile);
@@ -182,34 +192,116 @@ static void refreshActive() {
 // --------------------------------------------------------------------------
 
 static void startMdns() {
+    static bool started = false;
+    if (started) return;   // a re-join must not announce the name twice
     if (MDNS.begin(WEB_HOSTNAME)) {
         MDNS.addService("http", "tcp", WEB_HTTP_PORT);
         MDNS.addService("https", "tcp", WEB_HTTPS_PORT);
         logLine("[mdns] %s.local", WEB_HOSTNAME);
+        started = true;
     } else {
         logLine("[mdns] could not start; use the IP address instead");
     }
 }
 
-/* Join the stored network.  Returns true when it worked. */
-static bool joinStoredNetwork() {
-    if (!g_profile.wifi_ssid[0]) return false;
-
+/* Join one network and wait until it associates or the timeout expires. */
+static bool joinNetwork(const Profile &p, uint32_t timeout_ms) {
+    WiFi.disconnect();
+    delay(100);
     WiFi.mode(WIFI_STA);
     WiFi.setHostname(WEB_HOSTNAME);
-    WiFi.begin(g_profile.wifi_ssid, g_profile.wifi_pass);
-    logLine("[wifi] connecting to %s ...", g_profile.wifi_ssid);
+    WiFi.begin(p.wifi_ssid, p.wifi_pass);
+
     uint32_t t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeout_ms) {
         delay(250);
     }
-    if (WiFi.status() != WL_CONNECTED) {
-        logLine("[wifi] failed to connect to %s", g_profile.wifi_ssid);
+    return WiFi.status() == WL_CONNECTED;
+}
+
+/* True when at least one "配网信息" is stored, with or without a network
+ * name: every stored entry is given a chance to connect. */
+static bool hasStoredProfiles() {
+    settings::lock();
+    bool found = g_store.count > 0;
+    settings::unlock();
+    return found;
+}
+
+/* True when at least one stored entry carries a network name.  Used only to
+ * decide whether it is worth interrupting the configuration AP to retry. */
+static bool anyNetworkNamed() {
+    settings::lock();
+    bool found = false;
+    for (int i = 0; i < g_store.count && !found; i++) {
+        found = g_store.items[i].wifi_ssid[0] != '\0';
+    }
+    settings::unlock();
+    return found;
+}
+
+/* Join the network of the active "配网信息".  When that one cannot be
+ * reached the other stored ones are tried in turn, so that a gateway that
+ * was carried somewhere else still comes online without anyone opening the
+ * configuration page.  An entry without a network name is tried as well.
+ *
+ * The entry that worked becomes the active one and is written to the
+ * flash, so the next start goes straight to it instead of wasting another
+ * timeout on the network that is not there. */
+static bool joinStoredNetwork() {
+    // A copy of the list: the store must not stay locked while the radio
+    // spends seconds trying to associate, the web server task needs it.
+    static Profile items[PROFILE_MAX];
+    int order[PROFILE_MAX];
+    int count = 0;
+    int active = 0;
+
+    settings::lock();
+    count = g_store.count > PROFILE_MAX ? PROFILE_MAX : g_store.count;
+    active = g_store.active;
+    for (int i = 0; i < count; i++) items[i] = g_store.items[i];
+    settings::unlock();
+
+    int candidates = profiles::connectionOrder(items, count, active, order,
+                                                PROFILE_MAX);
+    if (candidates == 0) {
+        logLine("[wifi] no network profile is stored");
         return false;
     }
-    logLine("[wifi] connected, address %s", WiFi.localIP().toString().c_str());
-    startMdns();
-    return true;
+
+    for (int k = 0; k < candidates; k++) {
+        int index = order[k];
+        const Profile &p = items[index];
+        // The active entry with a network name gets the long timeout; an
+        // entry without a name cannot be expected to associate quickly.
+        uint32_t timeout = (k == 0 && p.wifi_ssid[0]) ? WIFI_JOIN_TIMEOUT_MS
+                                                      : WIFI_FALLBACK_TIMEOUT_MS;
+        logLine("[wifi] %d/%d trying %s (%s) ...", k + 1, candidates,
+                p.wifi_ssid[0] ? p.wifi_ssid : "(no network name)", p.name);
+
+        if (joinNetwork(p, timeout)) {
+            logLine("[wifi] connected, address %s",
+                    WiFi.localIP().toString().c_str());
+            if (index != active) {
+                settings::lock();
+                g_store.active = index;
+                bool stored = settings::save(g_store);
+                settings::unlock();
+                logLine("[wifi] switched to profile %d (%s)%s", index, p.name,
+                        stored ? "" : "  [could NOT be stored]");
+            }
+            refreshActive();
+            startMdns();
+            return true;
+        }
+        logLine("[wifi] %s did not answer",
+                p.wifi_ssid[0] ? p.wifi_ssid : "(no network name)");
+    }
+
+    logLine("[wifi] none of the %d stored profiles could be reached",
+            candidates);
+    WiFi.disconnect();
+    return false;
 }
 
 // --------------------------------------------------------------------------
@@ -489,17 +581,18 @@ static void startCaptivePortal() {
     logLine("[wifi] configuration AP: %s (open)  http://192.168.4.1", ssid);
 }
 
-/* After the AP has been up for a while, try the stored network again.
- * When there is no stored network the AP stays up: the device has nothing
- * else to do, and turning the only way to reach it off would be silly. */
+/* After the AP has been up for a while, try the stored networks again.
+ * When nothing worth retrying is stored the AP stays up: the device has
+ * nothing else to do, and turning the only way to reach it off would be
+ * silly. */
 static void serviceCaptivePortal() {
     if (!g_ap_mode) return;
-    if (!g_profile.wifi_ssid[0]) return;
+    if (!anyNetworkNamed()) return;
     if (millis() - g_ap_started_ms < AP_HOLD_SECONDS * 1000) return;
     if (millis() - g_ap_last_retry_ms < 60000) return;
     g_ap_last_retry_ms = millis();
 
-    logLine("[wifi] retrying the stored network %s", g_profile.wifi_ssid);
+    logLine("[wifi] retrying the stored networks");
     g_dns.stop();
     WiFi.softAPdisconnect(true);
     g_ap_mode = false;
@@ -598,10 +691,15 @@ static void printHelp() {
 }
 
 static void printStatus() {
-    logLine("profile   : %s (%d of %d)", g_profile.name, g_store.active + 1,
-            g_store.count);
-    logLine("wifi      : %s [%s]", g_profile.wifi_ssid,
-            g_ap_mode ? "AP mode" : "associated");
+    if (g_store.count > 0) {
+        logLine("profile   : %s (%d of %d)", g_profile.name, g_store.active + 1,
+                g_store.count);
+        logLine("wifi      : %s [%s]", g_profile.wifi_ssid,
+                g_ap_mode ? "AP mode" : "associated");
+    } else {
+        logLine("profile   : (none stored)");
+        logLine("wifi      : [%s]", g_ap_mode ? "AP mode" : "not associated");
+    }
     logLine("call      : %s (passcode %d)", g_device.callsign,
             profiles::resolvePasscode(g_device));
     logLine("aprs-is   : %s:%u [%s]", g_device.aprsis_host, g_device.aprsis_port,
@@ -623,10 +721,14 @@ static void printStatus() {
 }
 
 static void printProfiles() {
+    if (g_store.count == 0) {
+        logLine("(no profile is stored)");
+        return;
+    }
     for (int i = 0; i < g_store.count; i++) {
         const Profile &p = g_store.items[i];
         logLine("%c %d: %-12s wifi %s", i == g_store.active ? '*' : ' ',
-                i, p.name, p.wifi_ssid);
+                i, p.name, p.wifi_ssid[0] ? p.wifi_ssid : "(no network name)");
     }
 }
 
@@ -809,7 +911,12 @@ void setup() {
 
     settings::load(g_store);
     refreshActive();
-    logLine("profile   : %s", g_profile.name);
+    if (g_store.count > 0) {
+        logLine("profile   : %s (%d of %d)", g_profile.name,
+                g_store.active + 1, g_store.count);
+    } else {
+        logLine("profile   : (none stored)");
+    }
     logLine("call sign : %s", g_device.callsign);
 
     g_tx.begin(AFSK_SAMPLE_RATE, AFSK_TX_AMPLITUDE);
@@ -830,9 +937,12 @@ void setup() {
     timerAlarmWrite(timer, 1000000 / AFSK_SAMPLE_RATE, true);
     timerAlarmEnable(timer);
 
-    // Wi-Fi: join the stored network, or bring up the configuration AP.
+    // Wi-Fi: try every stored network, or bring up the configuration AP.
+    // The AP is only opened here, at start-up: a gateway that loses its
+    // association while it runs keeps retrying quietly instead of
+    // hijacking the user's phone onto an open network.
     bool online = false;
-    if (g_profile.wifi_ssid[0]) {
+    if (hasStoredProfiles()) {
         online = joinStoredNetwork();
     }
     if (!online) {
@@ -867,13 +977,25 @@ void loop() {
     serviceStatusMessage();
     serviceCaptivePortal();
 
-    // Wi-Fi watchdog
+    // Wi-Fi watchdog.  A lost association is not an emergency: the stored
+    // networks are tried again and again, and the configuration AP is NOT
+    // brought up here -- that only happens at start-up, when nothing at
+    // all could be joined.
     static uint32_t last_wifi_check = 0;
     if (millis() - last_wifi_check > 5000) {
         last_wifi_check = millis();
-        if (!g_ap_mode && WiFi.status() != WL_CONNECTED) {
-            logLine("[wifi] lost the association, restarting the AP");
-            startCaptivePortal();
+        if (!g_ap_mode && WiFi.status() != WL_CONNECTED &&
+            (int32_t)(millis() - g_wifi_retry_ms) >= 0) {
+            g_wifi_retry_ms = millis() + WIFI_RETRY_SECONDS * 1000;
+            logLine("[wifi] lost the association, looking for a stored network");
+            if (hasStoredProfiles() && joinStoredNetwork()) {
+                aprsisDisconnect();
+                g_retry_ms = millis() + 1000;
+            } else {
+                logLine("[wifi] no stored network could be reached; "
+                        "retrying in %d s (restart the gateway to open the "
+                        "configuration AP)", WIFI_RETRY_SECONDS);
+            }
         }
     }
 

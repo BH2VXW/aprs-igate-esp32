@@ -329,7 +329,7 @@ std::string renderIndex(const settings::Store &store, const Status &status) {
 
     // ---- the single "其他设置" record -----------------------------------
     const DeviceSettings &dev = store.device;
-    out += "<div class=\"card\"><h2>其他设置<span class=\"tag\">只有一份</span></h2>";
+    out += "<div class=\"card\"><h2>基本设置<span class=\"tag\"></span></h2>";
     out += "<div class=\"kv\">";
     out += "<div><span>呼号</span><b class=\"mono\">" + webform::escape(dev.callsign) + "</b></div>";
     out += "<div><span>Passcode</span><b>" + webform::escape(passcodeText(dev)) + "</b></div>";
@@ -351,7 +351,7 @@ std::string renderIndex(const settings::Store &store, const Status &status) {
                                    : std::string("未设置")) + "</b></div>";
     out += "</div>";
     out += "<div class=\"row\" style=\"margin-top:14px\">"
-           "<a class=\"btn\" href=\"/s\">编辑其他设置</a></div>";
+           "<a class=\"btn\" href=\"/s\">编辑基本设置</a></div>";
     out += "</div>";
 
     // ---- the "配网信息" table -------------------------------------------
@@ -360,7 +360,8 @@ std::string renderIndex(const settings::Store &store, const Status &status) {
            " 条，可保存多条</span></h2>";
 
     if (store.count == 0) {
-        out += "<p class=\"dim\">还没有保存任何配网信息。</p>";
+        out += "<p class=\"dim\">还没有保存任何配网信息。点右上角的"
+               "“+ 新增配网信息”添加第一条。</p>";
     } else {
         out += "<table><thead><tr><th>名称</th><th>Wi-Fi</th>"
                "<th>操作</th></tr></thead><tbody>";
@@ -380,23 +381,28 @@ std::string renderIndex(const settings::Store &store, const Status &status) {
                        "<input type=\"hidden\" name=\"id\" value=\"" + fmt("%d", i) + "\">"
                        "<button class=\"btn\" type=\"submit\">启用</button></form>";
             }
-            if (store.count > 1) {
-                out += "<form method=\"post\" action=\"/delete\" style=\"display:inline\" "
-                       "onsubmit=\"return confirmDelete('" + webform::escape(p.name) + "')\">"
-                       "<input type=\"hidden\" name=\"id\" value=\"" + fmt("%d", i) + "\">"
-                       "<button class=\"btn danger\" type=\"submit\">删除</button></form>";
-            }
+            // Even the last one may be deleted: a gateway without any
+            // stored network is a legal state.
+            out += "<form method=\"post\" action=\"/delete\" style=\"display:inline\" "
+                   "onsubmit=\"return confirmDelete('" + webform::escape(p.name) + "')\">"
+                   "<input type=\"hidden\" name=\"id\" value=\"" + fmt("%d", i) + "\">"
+                   "<button class=\"btn danger\" type=\"submit\">删除</button></form>";
             out += "</div></td></tr>";
         }
         out += "</tbody></table>";
+        out += "<p class=\"dim\">当前启用的配网信息连不上时，设备会依次尝试其余已保存的"
+               "配网信息；连上的那一条会自动变成“使用中”。</p>";
     }
     out += "</div>";
 
     out += "<div class=\"card\"><h2>说明</h2><div class=\"hint\">"
-           "<p><b>配网信息</b>只管「连到哪里」：WiFi 和 APRS-IS 服务器，可以存好几条，"
-           "在家 / 在车上 / 便携各存一条，用「启用」切换。</p>"
-           "<p><b>其他设置</b>是网关自己的属性：呼号、Passcode、位置、中继路径、"
-           "图标和信标设置。只有一份，切到哪条配网信息都用同一份。</p>"
+           "<p><b>配网信息</b>：用于配置无线网络链接（WiFi），最多可以保存6条，"
+           "可以把常用的热点保存下来，自动切换。当前启用的连不上时，会自动依次尝试"
+           "其余已保存的配网信息（没填 Wi-Fi 名称的条目也会尝试）。</p>"
+           "<p><b>配网热点</b>：只有开机时所有已保存的配网信息都连不上才会开启，"
+           "保持 10 分钟后自动重试；运行中掉线不会开热点，设备只会在后台反复重连，"
+           "需要配网时请重启设备。</p>"
+           "<p><b>基本设置</b>：呼号、Passcode、位置、中继路径、图标和信标设置、APRS-IS 等。</p>"
            "<p><b>Passcode</b>：留空表示按呼号自动计算，填 <b>-1</b> 表示只收不发。"
            "只有 passcode 正确（verified）的登录才能把电台收到的报文送进 APRS-IS 网络。</p>"
            "<p>保存后设备会重启并应用新的配置。定位功能需要通过 <b>https://</b> 访问本页，"
@@ -438,9 +444,9 @@ std::string renderProfile(const Profile &p, int id) {
 }
 
 std::string renderDevice(const DeviceSettings &s) {
-    std::string out = head("编辑其他设置");
+    std::string out = head("编辑APRS网关设置");
 
-    out += "<header><h1>编辑其他设置</h1><span class=\"spacer\"></span>"
+    out += "<header><h1>编辑APRS网关设置</h1><span class=\"spacer\"></span>"
            "<a class=\"btn\" href=\"/\">返回列表</a></header>";
 
     out += "<form method=\"post\" action=\"/save\">";
@@ -448,7 +454,7 @@ std::string renderDevice(const DeviceSettings &s) {
 
     // ---- identity -------------------------------------------------------
     out += "<div class=\"card\"><h2>呼号与登录</h2>";
-    out += textField("呼号（含 SSID）", "callsign", s.callsign, "text", "例如 BG5ESN-1");
+    out += textField("呼号（含 SSID）", "callsign", s.callsign, "text", "例如 BH2VXW-1");
     out += "<div class=\"row\" style=\"margin-bottom:10px; align-items:flex-end\">";
     out += "<div style=\"flex:1\"><label>Passcode</label>"
            "<input type=\"text\" name=\"passcode\" id=\"passcode\" value=\"" +

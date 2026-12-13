@@ -511,13 +511,19 @@ esp_err_t handleActivate(httpd_req_t *req) {
     int id = form.getInt("id", -1);
 
     settings::lock();
+    bool valid = id >= 0 && id < g_store->count;
     bool stored = true;
-    if (id >= 0 && id < g_store->count) {
+    if (valid) {
         g_store->active = id;
         stored = settings::save(*g_store);
     }
     settings::unlock();
 
+    if (!valid) {
+        sendHtml(req, webui::renderMessage("无法切换",
+            "这条配网信息已经不存在，设备没有重启。"));
+        return ESP_OK;
+    }
     if (!stored) {
         sendHtml(req, webui::renderMessage("没有保存成功",
             "设置写进存储器后读回来对不上，设备没有重启。"));
@@ -535,18 +541,29 @@ esp_err_t handleDelete(httpd_req_t *req) {
     int id = form.getInt("id", -1);
 
     settings::lock();
+    // The last profile may be deleted as well: a gateway without any
+    // stored network is a legal state (that is how a fresh one starts).
+    bool valid = id >= 0 && id < g_store->count;
     bool stored = true;
-    if (id >= 0 && id < g_store->count && g_store->count > 1) {
+    if (valid) {
         for (int i = id; i < g_store->count - 1; i++) {
             g_store->items[i] = g_store->items[i + 1];
         }
         g_store->count--;
+        // Wipe the slot that was freed, so that a stale entry can never be
+        // mistaken for a stored one.
+        memset(&g_store->items[g_store->count], 0, sizeof(Profile));
         if (g_store->active >= g_store->count) g_store->active = g_store->count - 1;
         if (g_store->active < 0) g_store->active = 0;
         stored = settings::save(*g_store);
     }
     settings::unlock();
 
+    if (!valid) {
+        sendHtml(req, webui::renderMessage("无法删除",
+            "这条配网信息已经不存在，设备没有重启。"));
+        return ESP_OK;
+    }
     if (!stored) {
         sendHtml(req, webui::renderMessage("没有保存成功",
             "设置写进存储器后读回来对不上，设备没有重启。"));

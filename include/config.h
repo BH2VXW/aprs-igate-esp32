@@ -118,6 +118,22 @@
  * to do. */
 #define AP_HOLD_SECONDS 600
 
+/* How long one stored network gets to associate before the next one is
+ * tried, in milliseconds.
+ *
+ * The active "配网信息" is tried first and gets the long timeout, because
+ * that is the network the gateway is expected to be on.  The remaining
+ * ones are a fallback and get a shorter one, so that a full list of six
+ * networks does not stretch the start-up by two minutes. */
+#define WIFI_JOIN_TIMEOUT_MS      20000
+#define WIFI_FALLBACK_TIMEOUT_MS  12000
+
+/* How long the gateway waits before trying the stored networks again after
+ * it lost its association while running, in seconds.  The configuration AP
+ * is NOT opened in that case: it only comes up at start-up, when none of
+ * the stored networks could be joined. */
+#define WIFI_RETRY_SECONDS 60
+
 /* The configuration web server.
  *
  *   80   plain HTTP.  Used by the captive portal of the configuration AP

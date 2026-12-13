@@ -23,7 +23,9 @@ struct Store {
     DeviceSettings device;   // the single record of everything else
 };
 
-/* Apply the factory defaults: one empty profile, active. */
+/* Apply the factory defaults: no "配网信息" at all, and the device record
+ * filled with its defaults.  The first profile is created when the user
+ * adds one. */
 void setDefaults(Store &s);
 
 /* Read the configuration from NVS.  Settings written by older firmware
@@ -39,7 +41,9 @@ bool save(const Store &s);
 /* Print every key stored in the namespace (serial console helper). */
 void dumpKeys();
 
-/* The profile in use.  Never NULL: an empty store is repaired first. */
+/* The profile in use.  Never NULL, but when `count` is zero the store holds
+ * no profile at all and the pointer refers to a zeroed entry: check `count`
+ * before writing through it. */
 Profile *active(Store &s);
 
 /* The web server runs in its own task and may change the store while the
