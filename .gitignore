@@ -1,0 +1,7 @@
+.pio/
+*.obj
+*.exe
+__pycache__/
+tools/host/build/
+tools/host/preview-*.html
+.playwright-cli/
